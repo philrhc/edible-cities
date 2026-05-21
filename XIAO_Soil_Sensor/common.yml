@@ -1,0 +1,145 @@
+# Shared production base for the XIAO Soil Moisture Sensor.
+#
+# This file is included as a package by per-device wrappers
+# (compost_sensor_a.yml, compost_sensor_b.yml) which supply two
+# substitutions: ${device_name} and ${blynk_token}. Do not compile this file
+# directly — esphome needs the wrapper to resolve those.
+#
+# Single-shot wake cycle: each boot powers the probe, takes one ADC reading,
+# pushes it to the Blynk cloud, then deep-sleeps for 15 minutes. Designed so
+# the board can survive on a single AA cell through its onboard boost
+# converter — continuous Wi-Fi would brown out the boost rail.
+#
+# For continuous USB-tethered debugging (Home Assistant API on, no sleep),
+# use debug.yml instead.
+
+esphome:
+  name: ${device_name}
+  on_boot:
+    priority: -100              # Runs after Wi-Fi/output components are ready.
+    then:
+      # Energise the probe.
+      - output.turn_off: sensor_power_ctrl
+      - output.turn_on: sensor_power_en
+      - output.set_level:
+          id: sensor_pwm
+          level: 50%
+      # Wait for Wi-Fi, but cap the wait so a bad cycle doesn't drain the AA.
+      - wait_until:
+          condition:
+            wifi.connected:
+          timeout: 30s
+      # Take one reading on demand (update_interval is irrelevant under deep sleep).
+      - component.update: soil_moisture
+      - delay: 500ms
+      - component.update: battery_pct
+      - delay: 500ms
+      # Push to Blynk only if Wi-Fi actually came up.
+      - if:
+          condition:
+            wifi.connected:
+          then:
+            - http_request.get:
+                url: !lambda |-
+                  return ((std::string)
+                    "https://fra1.blynk.cloud/external/api/update?token=${blynk_token}&V0=") +
+                    to_string(id(soil_moisture).state);
+            - delay: 500ms
+            - http_request.get:
+                url: !lambda |-
+                  return ((std::string)
+                    "https://fra1.blynk.cloud/external/api/update?token=${blynk_token}&V1=") +
+                    to_string(id(battery_pct).state);
+            - delay: 500ms
+      # Sleep until next cycle. run_duration below is the watchdog fallback.
+      - deep_sleep.enter: deep_sleep_ctrl
+
+esp32:
+  board: seeed_xiao_esp32c6
+  framework:
+    type: esp-idf
+
+logger:
+
+# Home Assistant API is intentionally omitted — deep sleep makes the device
+# unreachable between cycles. Use debug.yml for HA-integrated development.
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Reuse stored BSSID/channel to skip the scan on each wake — biggest single
+  # battery win after deep sleep itself. Disable if Wi-Fi is flaky (e.g. the
+  # AP roams between mesh nodes and the cached BSSID stops matching).
+  fast_connect: true
+  power_save_mode: high
+  ap:
+    ssid: "Compost Sensor Fallback Hotspot"
+    password: !secret ap_password
+
+captive_portal:
+
+http_request:
+  verify_ssl: true
+  timeout: 10s
+
+# Deep-sleep controller. run_duration is a hard watchdog: if Wi-Fi never comes
+# up and on_boot never reaches deep_sleep.enter, sleep anyway after 45 s so we
+# don't sit awake draining the AA.
+#
+# Wake sources: the 15-min timer, or the carrier-board user button on GPIO2
+# (active-low, pulled high at rest). The button gives a manual "wake now" so
+# the USB-CDC peripheral re-enumerates — handy for catching the device in
+# scripts/flash.sh without reaching for the RESET button on the module.
+# INVERT_WAKEUP means: if the button is still held when deep_sleep.enter runs,
+# wait for it to be released before arming, otherwise the chip would wake
+# itself instantly.
+deep_sleep:
+  id: deep_sleep_ctrl
+  run_duration: 45s
+  sleep_duration: 15min
+  wakeup_pin:
+    number: GPIO2
+    inverted: true
+    mode:
+      input: true
+      pullup: true
+  wakeup_pin_mode: INVERT_WAKEUP
+
+output:
+  - platform: gpio
+    pin: GPIO3
+    id: sensor_power_ctrl
+  - platform: gpio
+    pin: GPIO14
+    id: sensor_power_en
+  - platform: ledc
+    pin: GPIO21
+    id: sensor_pwm
+    frequency: 200kHz
+
+sensor:
+  - platform: adc
+    pin: GPIO1
+    name: "Soil Moisture"
+    id: soil_moisture
+    update_interval: 60s        # Unused under deep sleep — reading is driven from on_boot.
+    attenuation: 12db
+    unit_of_measurement: "V"
+  - platform: adc
+    pin: GPIO0
+    name: "Battery"
+    id: battery_pct
+    update_interval: 60s        # Unused under deep sleep — reading is driven from on_boot.
+    attenuation: 12db
+    unit_of_measurement: "%"
+    # Carrier exposes the raw AA voltage on GPIO0. 1.2 V → 0%, 1.5 V → 100%
+    # (per Seeed reference YAML — fresh alkaline sits near 100%, boost gives up below ~1.2 V).
+    filters:
+      - lambda: |-
+          if (x < 1.2) return 0.0;
+          if (x > 1.5) return 100.0;
+          return (x - 1.2) / 0.3 * 100.0;

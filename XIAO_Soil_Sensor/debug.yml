@@ -1,0 +1,121 @@
+# Core ESPHome device settings.
+esphome:
+  name: compost_sensor        # Network/device name shown in Home Assistant and on the LAN.
+  on_boot:                    # Runs once each time the board powers up or resets.
+    priority: -100            # Late boot priority — runs after Wi-Fi/API/output components are ready.
+    then:
+      - output.turn_off: sensor_power_ctrl   # Make sure the "control" power line starts OFF.
+      - output.turn_on: sensor_power_en      # Energise the sensor's main power-enable line.
+      - output.set_level:                    # Start the PWM excitation signal that drives the probe.
+          id: sensor_pwm
+          level: 50%                         # 50% duty cycle — a square wave at the PWM frequency.
+
+# Selects the specific ESP32 board and toolchain to build for.
+esp32:
+  board: seeed_xiao_esp32c6   # Seeed Studio XIAO ESP32-C6 — has onboard LiPo charging.
+  framework:
+    type: esp-idf             # Use Espressif's ESP-IDF framework (required for the C6 chip).
+
+# Enable serial logging over USB and in the ESPHome dashboard.
+logger:
+
+# Encrypted API channel that Home Assistant uses to talk to this device.
+api:
+  encryption:
+    key: !secret api_encryption_key   # Shared secret with Home Assistant.
+
+# Over-the-air firmware updates so you don't have to re-flash via USB.
+ota:
+  - platform: esphome
+    password: !secret ota_password    # Password required to push new firmware over the network.
+
+# Wi-Fi credentials.
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # If the main Wi-Fi is unavailable, the board hosts its own Wi-Fi network
+  # so you can connect to it directly and reconfigure it.
+  ap:
+    ssid: "Compost Sensor Fallback Hotspot"
+    password: !secret ap_password
+
+# Serves a small config web page when you connect to the fallback hotspot above.
+captive_portal:
+
+# Enables outbound HTTPS requests (used below to push readings to Blynk).
+http_request:
+  verify_ssl: true            # Validate the server's TLS certificate.
+  timeout: 10s                # Give up if the request takes longer than 10 seconds.
+
+# Reusable values referenced elsewhere with ${...}.
+substitutions:
+  # Debug builds default to device A's Blynk token. Swap to
+  # blynk_token_compost_b if you're tethering device B.
+  blynk_token: !secret blynk_token_compost_a
+
+# GPIO output pins the firmware can drive high/low or PWM.
+output:
+  - platform: gpio
+    pin: GPIO3
+    id: sensor_power_ctrl     # Secondary control line for the sensor (kept off at boot).
+  - platform: gpio
+    pin: GPIO14
+    id: sensor_power_en       # Main power-enable line — switches the sensor on.
+  - platform: ledc            # LEDC = ESP32's hardware PWM peripheral.
+    pin: GPIO21
+    id: sensor_pwm            # PWM excitation signal for the capacitive soil probe.
+    frequency: 200kHz         # 200 kHz square wave — typical for capacitive moisture sensing.
+
+# Sensors that produce values published to Home Assistant.
+sensor:
+  - platform: adc             # Read an analog voltage on a GPIO pin.
+    pin: GPIO1
+    name: "Soil Moisture"     # Friendly name shown in Home Assistant.
+    id: soil_moisture
+    update_interval: 10s      # Take a reading once per minute.
+    attenuation: 12db         # ADC input range ~0–3.3 V (highest range on ESP32).
+    unit_of_measurement: "V"  # Raw probe voltage — wetter soil generally = lower voltage.
+    on_value:                 # Runs every time a new reading is taken.
+      then:
+        - logger.log:
+            format: "Soil Moisture reading: %.3f V"
+            args: ['id(soil_moisture).state']
+        - if:
+            condition:
+              wifi.connected: # Only try to upload if Wi-Fi is up.
+            then:
+              - http_request.get:
+                  # Build the Blynk cloud URL with the current reading and send it.
+                  url: !lambda |-
+                    return ((std::string)
+                      "https://fra1.blynk.cloud/external/api/update?token=${blynk_token}&V0=") +
+                      to_string(id(soil_moisture).state);
+  - platform: adc
+    pin: GPIO0
+    name: "Battery"
+    id: battery_pct
+    update_interval: 10s
+    attenuation: 12db
+    unit_of_measurement: "%"
+    # Carrier exposes the raw AA voltage on GPIO0. 1.2 V → 0%, 1.5 V → 100%
+    # (per Seeed reference YAML — fresh alkaline sits near 100%, boost gives up below ~1.2 V).
+    filters:
+      - lambda: |-
+          if (x < 1.2) return 0.0;
+          if (x > 1.5) return 100.0;
+          return (x - 1.2) / 0.3 * 100.0;
+    on_value:
+      then:
+        - logger.log:
+            format: "Battery: %.1f %%"
+            args: ['id(battery_pct).state']
+        - if:
+            condition:
+              wifi.connected:
+            then:
+              - http_request.get:
+                  url: !lambda |-
+                    return ((std::string)
+                      "https://fra1.blynk.cloud/external/api/update?token=${blynk_token}&V1=") +
+                      to_string(id(battery_pct).state);

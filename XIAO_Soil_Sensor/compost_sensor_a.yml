@@ -1,0 +1,10 @@
+# Per-device wrapper for compost sensor A.
+# All real config lives in common.yml; this file only injects the two values
+# that differ between devices: the network/device name and the Blynk token.
+
+substitutions:
+  device_name: compost_sensor_a
+  blynk_token: !secret blynk_token_compost_a
+
+packages:
+  common: !include common.yml
