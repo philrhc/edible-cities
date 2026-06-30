@@ -28,6 +28,9 @@
 .DS_Store
 Thumbs.db
 
+# Secrets (Wi-Fi / Blynk tokens)
+src/secrets.h
+
 # Claude
 .claude/
 

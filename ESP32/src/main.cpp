@@ -2,9 +2,61 @@
 #include <U8x8lib.h>
 #include <Wire.h>
 #include <AHT20.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include "secrets.h"
 
 U8X8_SSD1306_128X64_NONAME_HW_I2C u8x8(/* reset=*/ U8X8_PIN_NONE);
 AHT20 aht;
+
+// --- Blynk (HTTP external API) ---
+// We push via plain HTTPS GETs to the Blynk cloud rather than the Blynk
+// Arduino library, matching the ESPHome compost sensors in this repo. No
+// template ID needed; the device is identified solely by BLYNK_TOKEN.
+// Datastream mapping (compost_sensor_a's template): V0=soil voltage,
+// V2=temperature C, V3=humidity %.
+const char *BLYNK_HOST = "fra1.blynk.cloud";
+
+// Push to Blynk no more often than this. The display/serial loop runs every
+// second, but Blynk rate-limits and there's no point spamming the cloud.
+const unsigned long BLYNK_PUSH_INTERVAL_MS = 60UL * 60UL * 1000UL; // 60 minutes
+unsigned long lastBlynkPush = 0;
+
+// Connect (or reconnect) to Wi-Fi without blocking the loop forever.
+void ensureWiFi() {
+  if (WiFi.status() == WL_CONNECTED) return;
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.printf("Connecting to Wi-Fi \"%s\"", WIFI_SSID);
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
+    delay(250);
+    Serial.print(".");
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf(" connected, IP %s\n", WiFi.localIP().toString().c_str());
+  } else {
+    Serial.println(" failed (will retry next cycle)");
+  }
+}
+
+// Send one virtual-pin value to Blynk. Returns true on HTTP 200.
+bool blynkUpdate(const char *vpin, float value) {
+  WiFiClientSecure client;
+  client.setInsecure(); // Skip cert validation — no root CA bundle on device.
+  HTTPClient http;
+  String url = String("https://") + BLYNK_HOST +
+               "/external/api/update?token=" + BLYNK_TOKEN +
+               "&" + vpin + "=" + String(value, 2);
+  if (!http.begin(client, url)) return false;
+  int code = http.GET();
+  http.end();
+  if (code != 200) {
+    Serial.printf("Blynk %s update failed (HTTP %d)\n", vpin, code);
+  }
+  return code == 200;
+}
 
 // Define the pin used to power the nails dynamically
 const int POWER_PIN = D7; // GPIO44 (UART RX). Switched power to nail 2 via the UART Grove port's YELLOW wire.
@@ -38,6 +90,8 @@ void setup() {
 
   scanI2C();
   aht.begin();
+
+  ensureWiFi();
 }
 
 // Calibration: Update these after seeing your raw dry/wet volts on the OLED!
@@ -75,6 +129,18 @@ void loop() {
   u8x8.print("H: "); u8x8.print(humi, 1); u8x8.print(" %");
   u8x8.setCursor(0, 4);
   u8x8.print("V: "); u8x8.print(soilVolts, 2); u8x8.print(" V");
+
+  // --- Push to Blynk (throttled) ---
+  if (millis() - lastBlynkPush >= BLYNK_PUSH_INTERVAL_MS) {
+    lastBlynkPush = millis();
+    ensureWiFi();
+    if (WiFi.status() == WL_CONNECTED) {
+      blynkUpdate("V0", soilVolts);
+      blynkUpdate("V2", temp);
+      blynkUpdate("V3", humi);
+      Serial.println("Pushed readings to Blynk.");
+    }
+  }
 
   delay(1000);
 }
