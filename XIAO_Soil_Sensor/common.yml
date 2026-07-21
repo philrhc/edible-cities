@@ -6,7 +6,7 @@
 # directly — esphome needs the wrapper to resolve those.
 #
 # Single-shot wake cycle: each boot powers the probe, takes one ADC reading,
-# pushes it to the Blynk cloud, then deep-sleeps for 15 minutes. Designed so
+# pushes it to the Blynk cloud, then deep-sleeps for an hour. Designed so
 # the board can survive on a single AA cell through its onboard boost
 # converter — continuous Wi-Fi would brown out the boost rail.
 #
@@ -90,7 +90,7 @@ http_request:
 # up and on_boot never reaches deep_sleep.enter, sleep anyway after 45 s so we
 # don't sit awake draining the AA.
 #
-# Wake sources: the 15-min timer, or the carrier-board user button on GPIO2
+# Wake sources: the hourly timer, or the carrier-board user button on GPIO2
 # (active-low, pulled high at rest). The button gives a manual "wake now" so
 # the USB-CDC peripheral re-enumerates — handy for catching the device in
 # scripts/flash.sh without reaching for the RESET button on the module.
@@ -100,7 +100,7 @@ http_request:
 deep_sleep:
   id: deep_sleep_ctrl
   run_duration: 45s
-  sleep_duration: 15min
+  sleep_duration: 60min
   wakeup_pin:
     number: GPIO2
     inverted: true

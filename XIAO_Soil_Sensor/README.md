@@ -2,7 +2,7 @@
 
 Capacitive soil-moisture probe on a Seeed Studio **XIAO ESP32-C6** carrier
 (the Seeed [XIAO Soil Moisture Sensor][prod]), running **ESPHome** firmware.
-The board wakes once every 15 minutes, takes one ADC reading, pushes it to the
+The board wakes once every hour, takes one ADC reading, pushes it to the
 **Blynk** cloud (datastream `V0`), and deep-sleeps.
 
 [prod]: https://wiki.seeedstudio.com/xiao_soil_moisture_sensor/
@@ -15,7 +15,7 @@ USB-tethered development.
 - **`compost_sensor_a.yml`** / **`compost_sensor_b.yml`** — production
   wrappers, one per physical device. Each sets `device_name` and picks the
   matching `blynk_token_compost_*` from `secrets.yaml`, then `!include`s the
-  real config from `common.yml`. Single-shot wake → reading → Blynk → 15 min
+  real config from `common.yml`. Single-shot wake → reading → Blynk → 1 h
   deep sleep. No Home Assistant API (devices are unreachable between cycles).
 - **`common.yml`** — shared production base referenced by both wrappers.
   **Don't compile it directly** — it needs `${device_name}` and
@@ -44,6 +44,42 @@ USB-tethered development.
 - Probe excitation: 200 kHz PWM on `GPIO21` (LEDC).
 - Power-enable line: `GPIO14` (on at boot); secondary control: `GPIO3` (off at boot).
 - ADC read: `GPIO1`, attenuation 12 dB (0–3.3 V range). Wetter soil → lower voltage.
+
+## Installation
+
+1. **Install the toolchain.** Requires Python 3.11+. The build and flash
+   scripts expect `esphome`, `esptool`, and `pyserial` on the `PATH`:
+
+   ```sh
+   pip install esphome esptool pyserial
+   ```
+
+   (`esphome` pulls in PlatformIO and the ESP-IDF toolchain automatically on
+   first compile — the initial build downloads a few hundred MB and takes a
+   while.)
+
+2. **Create `secrets.yaml`.** It is gitignored, so a fresh clone won't have
+   one. Create it next to the configs with these keys:
+
+   ```yaml
+   wifi_ssid: "YourNetwork"
+   wifi_password: "wifi-passphrase"
+   ap_password: "fallback-hotspot-password"
+   api_encryption_key: "base64-32-byte-key"   # generate: openssl rand -base64 32
+   ota_password: "ota-password"
+   blynk_token_compost_a: "device-A-token"    # Blynk console → device → Device Info
+   blynk_token_compost_b: "device-B-token"
+   ```
+
+   Secrets are baked into the firmware at compile time, so any change here
+   needs a rebuild + reflash.
+
+3. **Serial port access (Linux).** Add yourself to the group that owns
+   `/dev/ttyACM0` (usually `dialout`), then log out and back in:
+
+   ```sh
+   sudo usermod -aG dialout "$USER"
+   ```
 
 ## Build & flash
 
