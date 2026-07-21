@@ -23,9 +23,9 @@ const char *BLYNK_HOST = "fra1.blynk.cloud";
 // --- Deep sleep config ---
 // The device wakes on a timer to read + push, then sleeps again. This is the
 // big battery win: instead of an always-on loop (~100 mA) we draw ~15 uA while
-// asleep and are only awake a few seconds per hour. See the button wake source
+// asleep and are only awake a few seconds per half hour. See the button wake source
 // below for the on-demand "show me a reading" path.
-const uint64_t SLEEP_MINUTES = 60;
+const uint64_t SLEEP_MINUTES = 30;
 const uint32_t DISPLAY_WINDOW_MS = 8000; // Keep OLED on this long after a wake.
 
 // Define the pin used to power the nails dynamically
@@ -99,7 +99,7 @@ void drawDisplay(float temp, float soilVolts) {
 void goToSleep() {
   u8x8.setPowerSave(1); // OLED off.
 
-  // Wake on the hourly timer...
+  // Wake on the half-hourly timer...
   esp_sleep_enable_timer_wakeup(SLEEP_MINUTES * 60ULL * 1000000ULL);
 
   // ...or when the button pulls GPIO2 low. Hold the internal pull-up through
